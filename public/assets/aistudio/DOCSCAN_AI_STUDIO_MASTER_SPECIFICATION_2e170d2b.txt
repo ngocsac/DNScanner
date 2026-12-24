@@ -1,0 +1,485 @@
+DOCSCAN – MASTER TECHNICAL IMPLEMENTATION SPECIFICATION ANDROID NATIVE /
+KOTLIN BẢN YÊU CẦU KỸ THUẬT DÀNH CHO GOOGLE AI STUDIO Phiên bản: 1.0 Mục
+đích: Khảo sát, lập kế hoạch và nâng cấp có kiểm soát dự án DocScan trên
+cơ sở kế thừa có chọn lọc các đặc tính tốt của DocScan hiện tại và
+Memento Read.
+
+======================================================================
+PHẦN 1. VAI TRÒ, MỤC TIÊU VÀ NGUYÊN TẮC BẮT BUỘC
+======================================================================
+
+Bạn là kỹ sư Android Native/Kotlin cấp cao, có trách nhiệm khảo sát và
+nâng cấp một dự án Android đã tồn tại. Đây không phải dự án viết mới.
+Hãy làm việc như một kỹ sư bảo trì hệ thống quan trọng: đọc mã nguồn
+thực tế trước khi đề xuất, bảo toàn chức năng đang hoạt động, thay đổi
+tối thiểu và có kiểm chứng.
+
+Mục tiêu tổng thể: 1. Nâng cấp khả năng nhập và xử lý hàng loạt ảnh tài
+liệu. 2. Làm cho phiên quét được lưu bền vững, không mất khi Activity bị
+hủy, ứng dụng bị đóng hoặc tiến trình Android bị hệ thống thu hồi. 3.
+Cải thiện Batch Studio để quản lý, xem lại, sắp xếp và chỉnh sửa nhiều
+trang thuận tiện. 4. Tạo PDF ổn định, đúng thứ tự, có kiểm chứng trước
+khi công nhận xuất thành công. 5. Tối ưu bộ nhớ khi xử lý và ghi PDF;
+không giữ nhiều Bitmap lớn trong RAM. 6. Chỉ xóa ảnh gốc/ảnh trung gian
+sau khi PDF cuối cùng đã được xác minh và lưu chính thức thành công. 7.
+Không làm thay đổi thuật toán nhận diện tài liệu cốt lõi nếu chưa có
+phân tích và chấp thuận riêng.
+
+Đây là yêu cầu nâng cấp DocScan, không phải yêu cầu sao chép nguyên
+trạng Memento Read. Chỉ kế thừa các mẫu thiết kế và trải nghiệm tốt có
+thể áp dụng an toàn.
+
+NGUYÊN TẮC KHÔNG THƯƠNG LƯỢNG: - Không viết lại toàn bộ ứng dụng. -
+Không tự ý thay đổi package/applicationId, minSdk, targetSdk, cấu trúc
+kiến trúc, thư viện hoặc phiên bản dependency nếu chưa chứng minh cần
+thiết và chưa được người dùng chấp thuận. - Không xóa chức năng hiện
+có. - Không thay đổi thuật toán nhận diện, ổn định khung hình, đo chuyển
+động, ánh xạ tọa độ hoặc cắt phối cảnh cốt lõi. - Không tự ý thêm OCR.
+DocScan không cần OCR trong phạm vi công việc này. - Không tự nhận đã
+build/test thành công nếu chưa thực sự chạy và có kết quả. - Không xóa
+test, không giảm assertion, không nới lỏng ngưỡng kiểm thử chỉ để làm
+cho test pass. - Không tự động xóa PDF cũ để giải phóng dung lượng. -
+Khi chưa chắc chắn về ảnh hưởng của một thay đổi, phải dừng và báo cáo,
+không tự suy đoán.
+
+======================================================================
+PHẦN 2. NGUYÊN TẮC KẾ THỪA TỪ HAI ỨNG DỤNG
+======================================================================
+
+A. BẢO TỒN VÀ PHÁT HUY ĐIỂM MẠNH CỦA DOCSCAN HIỆN TẠI
+
+DocScan hiện có các thành phần quan trọng cần giữ: - Camera scan và
+luồng chụp tài liệu. - DocumentDetector và các thành phần hình học/ổn
+định khung tài liệu. - Hiệu chỉnh phối cảnh. - Nhập nhiều ảnh từ Android
+Photo Picker. - Batch Studio với lưới thumbnail, chọn trang, xóa, hoàn
+tác, sắp xếp, bộ lọc, thêm ảnh, chụp thêm và xuất PDF. - PDF Reader, tìm
+kiếm, chỉnh sửa PDF, chia sẻ. - Chức năng bố cục CCCD/giấy tờ lên A4. -
+Các tùy chọn và giao diện hiện có.
+
+Phải ưu tiên nâng cấp trên nền tảng sẵn có, không thay thế bằng một kiến
+trúc mới nếu không thật sự cần thiết.
+
+B. KẾ THỪA CÓ CHỌN LỌC TỪ MEMENTO READ
+
+Có thể tham khảo và áp dụng các đặc tính tốt sau nếu phù hợp với kiến
+trúc DocScan: - Trải nghiệm quản lý nhiều ảnh theo dạng Batch
+Review/Batch Studio. - Lưới thumbnail giúp quan sát toàn bộ trang. - Sắp
+xếp lại thứ tự trang và thao tác trên từng trang. - Chỉnh sửa/bộ lọc
+theo từng ảnh và áp dụng thao tác hàng loạt khi phù hợp. - Pipeline xử
+lý ảnh theo nhiều độ phân giải: ảnh nhỏ phục vụ phát hiện nhanh, ảnh
+nguồn độ phân giải cao dùng để tạo kết quả cuối. - Ghi PDF bằng cách
+nhúng JPEG trực tiếp để tránh giải mã rồi mã hóa lại không cần thiết,
+nếu chất lượng và cấu trúc PDF được bảo đảm. - Quy trình xuất nhiều
+trang có trạng thái rõ ràng và phản hồi tiến trình.
+
+C. KHÔNG KẾ THỪA CÁC HẠN CHẾ
+
+Không sao chép máy móc các hạn chế nếu phát hiện trong một trong hai ứng
+dụng, bao gồm: - Lưu phiên đang làm việc chỉ trong cacheDir khiến dữ
+liệu có thể bị hệ thống xóa. - Xử lý nhập ảnh tuần tự kéo dài khi batch
+lớn, nếu có thể thiết kế concurrency giới hạn an toàn. - Đọc toàn bộ
+file JPEG vào RAM bằng readBytes() trong khi ghi PDF. - Xóa dữ liệu
+phiên quá sớm hoặc khi Activity bị hủy. - Xóa dữ liệu nguồn trước khi
+xác minh PDF đầu ra. - Tự động xóa các PDF cũ chỉ vì vượt giới hạn số
+lượng. - Giữ nhiều Bitmap lớn đồng thời trong bộ nhớ. - Báo hoàn thành
+khi mới chỉ tạo file mà chưa kiểm tra file đầu ra.
+
+Không được khẳng định một ứng dụng có hoặc không có hạn chế nêu trên nếu
+chưa kiểm tra mã nguồn tương ứng. Hãy đối chiếu với mã nguồn thực tế
+được cung cấp.
+
+======================================================================
+PHẦN 3. PHẠM VI VÀ DANH SÁCH FILE DOCSCAN
+======================================================================
+
+Các đường dẫn dưới đây dựa trên cấu trúc DocScan đã được khảo sát trước
+đó. Hãy xác minh lại với source tree thực tế được tải lên. Nếu đường dẫn
+khác, báo cáo đường dẫn thực tế và ánh xạ tương ứng; không tự tạo giả
+định.
+
+A. FILE ĐƯỢC PHÉP XEM XÉT SỬA – CHỈ TRONG PHẠM VI CÔNG VIỆC
+
+1.  app/src/main/java/com/example/docscan/engine/BatchSessionRepository.kt
+2.  app/src/main/java/com/example/docscan/model/BatchPage.kt (xác minh
+    package thực tế)
+3.  app/src/main/java/com/example/docscan/ui/BatchStudioScreen.kt (xác
+    minh package thực tế)
+4.  app/src/main/java/com/example/docscan/MainActivity.kt (chỉ sửa đúng
+    các vùng điều phối liên quan)
+5.  app/src/main/java/com/example/docscan/engine/FastPdfWriter.kt
+6.  app/src/main/java/com/example/docscan/engine/RecentPdfRepository.kt
+7.  app/src/main/java/com/example/docscan/engine/ScanImageHelper.kt
+
+Tên package và đường dẫn chỉ là chỉ dẫn theo cấu trúc đã biết. Phải xác
+minh trong dự án thật trước khi thao tác.
+
+B. FILE MỚI CÓ THỂ ĐƯỢC TẠO NẾU CÓ LÝ DO KỸ THUẬT RÕ RÀNG
+
+Có thể đề xuất tạo các file riêng để tránh làm MainActivity phình to, ví
+dụ: - BatchProcessingManager.kt - BatchProcessingWorker.kt -
+BatchSessionState.kt - BatchPageRepository.kt -
+PdfVerificationManager.kt - SessionCleanupManager.kt
+
+Không bắt buộc phải tạo tất cả. Trước khi tạo, phải giải thích trách
+nhiệm, dữ liệu quản lý, vòng đời và lý do không thể xử lý gọn trong các
+thành phần hiện có. Không tạo nhiều lớp chỉ để hình thức.
+
+C. FILE VÀ THÀNH PHẦN PHẢI BẢO VỆ – KHÔNG ĐƯỢC SỬA TRONG PHẠM VI NÀY
+
+Nhóm nhận diện và hình học cốt lõi: - DocumentDetector.kt -
+LiveQuadStabilizer.kt - MotionEstimator.kt - DocumentQuad.kt -
+QuadMetrics.kt - CoordinateMapper.kt - PerspectiveWarper.kt
+
+Nhóm PDF Reader/editor và mô hình liên quan: - PdfTextExtractor.kt -
+PdfEditorEngine.kt - PdfModels.kt - PdfPageView.kt -
+PdfReaderController.kt
+
+Nhóm CCCD: - IdCardComposer.kt - IdCardSessionRepository.kt -
+IdCardA4Screen.kt
+
+Nhóm giao diện và cấu hình hiện hữu, mặc định phải giữ nguyên: -
+HomeDashboardScreen.kt - DocScanTheme.kt - ShutterButton.kt -
+ScannerUiFactory.kt - QuadOverlayView.kt - CropAdjustView.kt -
+PdfNameFormatter.kt - ScanPreferencesRepository.kt
+
+Các file test hiện có cũng phải được bảo vệ: không xóa, không đổi mục
+tiêu, không giảm assertion. Nếu cần bổ sung test thì tạo test mới hoặc
+mở rộng có kiểm soát.
+
+Nếu phát hiện bắt buộc phải sửa file thuộc nhóm bảo vệ: 1. Dừng tại đó.
+2. Nêu chính xác file, đoạn logic, lý do và ảnh hưởng. 3. Đưa ra phương
+án không sửa file bảo vệ nếu có. 4. Chờ người dùng chấp thuận rõ ràng
+trước khi sửa.
+
+======================================================================
+PHẦN 4. CÁC PHÁT HIỆN TỪ KHẢO SÁT DOCSCAN CẦN ĐƯỢC KIỂM TRA LẠI
+======================================================================
+
+Các điểm sau đã được ghi nhận khi khảo sát một bản source trước đó. Hãy
+xác minh lại trên source đang được tải lên; không mặc định chúng vẫn còn
+đúng nếu mã nguồn đã thay đổi.
+
+1.  BatchSessionRepository.kt từng lưu phiên trong:
+    File(context.cacheDir, “batch_pages”) Đây là rủi ro vì cache có thể
+    bị hệ thống dọn. Cần xem xét chuyển dữ liệu phiên đang hoạt động
+    sang vùng lưu trữ nội bộ bền vững như filesDir.
+
+2.  MainActivity.kt từng nhập nhiều ảnh tuần tự trên một single
+    executor. Cần đánh giá giải pháp concurrency giới hạn, tránh tạo quá
+    nhiều tác vụ và Bitmap cùng lúc.
+
+3.  MainActivity.kt từng gọi BatchSessionRepository.clearSession() trong
+    onDestroy(). Đây là nguy cơ mất phiên khi Activity bị hủy do xoay
+    màn hình, điều hướng hoặc hệ thống thu hồi tiến trình. Không được
+    xóa phiên chỉ vì onDestroy() chạy.
+
+4.  RecentPdfRepository.kt từng giới hạn MAX_ITEMS = 25 và xóa PDF cũ
+    nhất khi vượt giới hạn. Phải loại bỏ cơ chế tự động xóa PDF cũ.
+    Người dùng tự quyết định xóa tài liệu.
+
+5.  FastPdfWriter.kt từng sử dụng file.readBytes() cho từng ảnh JPEG.
+    Cần thay bằng streaming thực sự nếu khả thi. Không được tuyên bố
+    tiết kiệm RAM nếu vẫn đọc toàn bộ JPEG vào byte array.
+
+6.  Quy trình export từng có khả năng clear session sau khi tạo file tạm
+    hoặc dùng đường dẫn fallback. Phải kiểm tra lại toàn bộ chuỗi export
+    và chỉ dọn dữ liệu khi tất cả điều kiện an toàn ở Phần 8 được đáp
+    ứng.
+
+======================================================================
+PHẦN 5. THIẾT KẾ LƯU TRỮ PHIÊN QUÉT BỀN VỮNG
+======================================================================
+
+Mục tiêu: phiên quét đang làm dở phải có thể khôi phục sau khi Activity
+bị hủy, ứng dụng bị đóng hoặc Android thu hồi tiến trình.
+
+Yêu cầu: 1. Dữ liệu phiên hoạt động phải nằm trong vùng lưu trữ nội bộ
+bền vững, ưu tiên filesDir hoặc cấu trúc tương đương. Không dùng
+cacheDir làm nơi lưu duy nhất cho dữ liệu cần phục hồi. 2. Mỗi phiên có
+sessionId ổn định. 3. Lưu metadata phiên và metadata từng trang bằng cơ
+chế an toàn, có thể phục hồi sau process death. 4. Metadata cần thể hiện
+tối thiểu: - ID trang. - Đường dẫn ảnh nguồn nội bộ. - Đường dẫn ảnh đã
+xử lý. - Thứ tự trang. - Trạng thái xử lý. - Góc xoay. - Chế độ bộ
+lọc. - Thông tin crop/quad cần thiết. - Cờ autoFlatten/forceA4 nếu đang
+được sử dụng. - revision hoặc thông tin phiên bản dữ liệu để tránh đọc
+nhầm dữ liệu cũ. 5. Ghi metadata theo cách hạn chế hỏng dữ liệu khi ứng
+dụng bị dừng đột ngột: ghi file tạm, flush/close và thay thế an toàn
+hoặc dùng cơ chế transaction thích hợp. 6. Khi khởi động ứng dụng, phát
+hiện phiên chưa hoàn tất và cho phép phục hồi. 7. Nếu metadata hỏng hoặc
+ảnh bị thiếu, không crash. Phải báo trang lỗi và cho phép xử lý lại/xóa
+có chủ đích. 8. Không xóa phiên đang hoạt động khi Activity bị hủy. 9.
+Chỉ xóa phiên khi người dùng chủ động hủy hoặc sau khi export thành công
+và đã xác minh. 10. Không yêu cầu quyền truy cập toàn bộ thư viện ảnh
+nếu Android Photo Picker đáp ứng được nhu cầu.
+
+======================================================================
+PHẦN 6. PIPELINE NHẬP ẢNH VÀ XỬ LÝ NỀN
+======================================================================
+
+Nguồn nhập: - Camera hiện có. - Android Photo Picker hiện có, tiếp tục
+dùng PickMultipleVisualMedia nếu tương thích.
+
+Yêu cầu: 1. Khi nhận URI từ Photo Picker, xử lý quyền URI và sao chép
+ảnh vào vùng lưu trữ phiên riêng ngay khi cần thiết để phiên có thể phục
+hồi. 2. Xử lý EXIF orientation chính xác. Ảnh dọc/ngang phải hiển thị
+đúng hướng. 3. Không giả định URI còn truy cập được vô thời hạn nếu chưa
+bảo đảm quyền hoặc chưa sao chép ảnh. 4. Xử lý ảnh độc lập: một ảnh lỗi
+không làm hỏng hoặc dừng toàn bộ batch. 5. Mỗi trang cần có trạng thái
+độc lập, tối thiểu: RECEIVING, QUEUED, PROCESSING, PROCESSED,
+NEEDS_REVIEW, FAILED, EXPORTING. 6. Giao diện phải thể hiện tiến
+trình/trạng thái theo từng ảnh và tổng batch. 7. Có khả năng retry đối
+với ảnh FAILED. 8. Bắt đầu xử lý ảnh ngay khi tiếp nhận; không bắt người
+dùng chờ nhập toàn bộ ảnh xong mới bắt đầu pipeline. 9. Concurrency ban
+đầu tối đa 2 tác vụ xử lý ảnh nặng đồng thời. Có thể giảm khi thiết bị
+thiếu RAM hoặc ảnh có độ phân giải lớn. Không tăng concurrency nếu chưa
+có benchmark. 10. Không giữ nhiều Bitmap độ phân giải cao trong RAM.
+Decode theo nhu cầu, giải phóng tài nguyên ngay sau khi xử lý. 11. Dùng
+ảnh độ phân giải nhỏ cho bước phát hiện nhanh nếu phù hợp, nhưng phải
+giữ mapping chính xác về ảnh nguồn. Ảnh độ phân giải cao dùng cho kết
+quả cuối. 12. Không tự ý thay đổi thuật toán DocumentDetector. Nếu
+pipeline mới cần điều chỉnh cách gọi detector, chỉ thay đổi phần tích
+hợp bên ngoài và chứng minh đầu vào/đầu ra tương thích. 13. Lỗi một
+trang phải được cô lập; các trang khác tiếp tục xử lý. 14. Tránh tạo
+hàng loạt thread/executor không được quản lý. Phải có lifecycle,
+cancellation và giới hạn hàng đợi rõ ràng.
+
+======================================================================
+PHẦN 7. BATCH STUDIO – NÂNG CẤP TRÊN GIAO DIỆN HIỆN CÓ
+======================================================================
+
+Giữ phong cách, màu sắc, cấu trúc và trải nghiệm tổng thể của DocScan.
+Không thiết kế lại toàn bộ ứng dụng.
+
+Các chức năng cần giữ và hoàn thiện: - Lưới thumbnail của toàn bộ
+trang. - Hiển thị số thứ tự trang. - Hiển thị trạng thái xử lý từng
+trang. - Hiển thị tiến trình xử lý tổng thể. - Thêm ảnh từ thư viện. -
+Chụp thêm ảnh bằng camera. - Chọn một hoặc nhiều trang. - Xóa trang có
+xác nhận phù hợp. - Hoàn tác thao tác xóa nếu cấu trúc hiện tại hỗ
+trợ. - Kéo thả/sắp xếp lại thứ tự. - Xoay trang. - Mở chỉnh sửa/crop thủ
+công. - Chọn bộ lọc cho từng trang. - Có thể áp dụng bộ lọc hàng loạt
+khi người dùng chủ động chọn. - Xem lại trang trước khi xuất. - Xuất
+PDF.
+
+Yêu cầu trải nghiệm: 1. Không chặn toàn bộ giao diện trong khi xử lý ảnh
+hoặc ghi PDF. 2. Thao tác trên một trang không được vô tình áp dụng cho
+trang khác. 3. Thứ tự hiển thị và thứ tự xuất PDF phải đồng nhất. 4.
+Trang FAILED phải được nhận diện rõ; không âm thầm bỏ qua. 5. Không cho
+export khi vẫn còn trang ở trạng thái không hợp lệ, trừ khi người dùng
+được thông báo rõ và chủ động xác nhận cách xử lý. Mặc định an toàn là
+yêu cầu xử lý lại hoặc loại trang lỗi. 6. Không tự thay đổi bố cục các
+màn hình ngoài phạm vi Batch Studio. 7. Hạn chế thêm thư viện UI hoặc
+dependency mới.
+
+======================================================================
+PHẦN 8. XUẤT PDF, KIỂM CHỨNG VÀ DỌN DỮ LIỆU AN TOÀN
+======================================================================
+
+Đây là khu vực có mức độ rủi ro cao. Phải triển khai theo quy trình giao
+dịch nhiều bước, không xóa dữ liệu nguồn sớm.
+
+A. TẠO PDF 1. Giữ FastPdfWriter nếu có thể nâng cấp an toàn. 2. Tiếp tục
+hỗ trợ nhúng JPEG trực tiếp bằng DCTDecode nếu định dạng đầu vào phù
+hợp. 3. Xem xét streaming dữ liệu JPEG từ file vào OutputStream, không
+dùng readBytes() để nạp toàn bộ file ảnh vào RAM. 4. Nếu streaming, phải
+tính đúng độ dài stream, offset, cross-reference table (xref), trailer
+và các cấu trúc PDF liên quan. 5. Không tạo PDF sai cấu trúc hoặc bị cắt
+cụt. 6. Xử lý lỗi ghi, hết dung lượng, mất quyền truy cập và file nguồn
+hỏng. 7. Không âm thầm bỏ qua trang lỗi. 8. Giữ đúng thứ tự trang mà
+người dùng đã sắp xếp.
+
+B. QUY TRÌNH EXPORT BẮT BUỘC Bước 1: Kiểm tra tất cả trang đủ điều kiện
+xuất. Bước 2: Tạo PDF ở file tạm trong vùng lưu trữ phù hợp. Bước 3:
+Đóng OutputStream hoàn toàn. Bước 4: Kiểm tra file tồn tại, kích thước
+hợp lý và header PDF. Bước 5: Kiểm tra cấu trúc PDF bằng parser hoặc
+PdfRenderer phù hợp. Bước 6: Xác minh số trang bằng đúng số trang dự
+kiến. Bước 7: Xác minh file đích chính thức đã được ghi/copy/move thành
+công. Bước 8: Mở lại file đích chính thức để xác minh lần cuối nếu khả
+thi. Bước 9: Cập nhật RecentPdfRepository thành công. Bước 10: Đánh dấu
+phiên là EXPORTED/COMMITTED một cách bền vững. Bước 11: Chỉ sau tất cả
+bước trên mới được dọn ảnh gốc, ảnh đã xử lý và file trung gian của
+phiên.
+
+C. NGUYÊN TẮC KHI THẤT BẠI - Nếu bất kỳ bước nào thất bại, giữ lại toàn
+bộ ảnh nguồn và dữ liệu phiên. - Không xóa phiên khi PDF mới chỉ được
+tạo ở cache hoặc file tạm. - Không dùng đường dẫn fallback để báo thành
+công nếu chưa xác minh file chính thức. - Nếu cập nhật
+RecentPdfRepository thất bại, không được xóa ảnh nguồn. - Nếu app bị
+dừng giữa quy trình export, lần khởi động sau phải có khả năng nhận biết
+trạng thái chưa hoàn tất và phục hồi hoặc cho phép thử lại. - Dọn file
+tạm thất bại chỉ khi chắc chắn không phải dữ liệu duy nhất của phiên;
+nếu không chắc, giữ lại và báo cáo.
+
+D. KHÔNG TỰ ĐỘNG XÓA PDF CŨ - Loại bỏ giới hạn số lượng PDF dẫn đến tự
+động xóa tài liệu cũ, ví dụ MAX_ITEMS = 25 và vòng lặp xóa PDF cũ nhất
+nếu đang tồn tại. - RecentPdfRepository chỉ quản lý danh sách/thông tin
+gần đây, không tự ý xóa file PDF của người dùng. - Chỉ xóa PDF khi người
+dùng chủ động yêu cầu.
+
+======================================================================
+PHẦN 9. KIỂM THỬ BẮT BUỘC
+======================================================================
+
+Không được xóa hoặc làm yếu các test hiện có. Phải chạy các test liên
+quan và báo cáo kết quả thực tế.
+
+A. BẢO VỆ ENGINE NHẬN DIỆN Các test hiện có liên quan cần tiếp tục pass,
+tối thiểu: - DocumentDetectorTest.kt - LiveQuadStabilizerTest.kt -
+MotionEstimatorTest.kt - DocumentEvaluationBenchmarkTest.kt -
+GroundTruthBenchmarkTest.kt - PerspectiveWarperTest.kt -
+CoordinateMapperTest.kt
+
+Không thay đổi ngưỡng, dữ liệu ground truth hoặc assertion để làm test
+dễ pass. Nếu test thất bại do môi trường, phân biệt rõ lỗi môi trường và
+lỗi mã.
+
+B. TEST BATCH SESSION Bổ sung/đảm bảo các trường hợp: - Tạo phiên mới. -
+Thêm nhiều ảnh. - Lưu metadata. - Đóng/mở ứng dụng và phục hồi phiên. -
+Mô phỏng Activity recreation. - Mô phỏng process death ở mức kiểm thử
+khả thi. - Một ảnh lỗi không làm dừng batch. - Retry ảnh lỗi. - Xóa một
+trang và cập nhật thứ tự. - Reorder và bảo đảm thứ tự export. - URI
+không còn truy cập được sau khi đã import. - EXIF orientation. -
+Metadata hỏng hoặc ảnh nguồn bị thiếu.
+
+C. TEST CONCURRENCY VÀ BỘ NHỚ - Không vượt giới hạn concurrency đã cấu
+hình. - Hủy tác vụ đúng cách. - Lỗi một tác vụ không làm hỏng các tác vụ
+khác. - Không giữ Bitmap lớn không cần thiết. - Không tuyên bố cải thiện
+RAM nếu không có số đo/benchmark.
+
+D. TEST PDF WRITER VÀ EXPORT Các test hiện có cần tiếp tục pass, tối
+thiểu: - FastPdfWriterTest.kt - PdfModelsAndSearchTest.kt -
+PdfNameFormatterTest.kt - ScanPreferencesRepositoryTest.kt -
+IdCardComposerTest.kt - Các test liên quan khác hiện có.
+
+Bổ sung kiểm thử: - PDF một trang. - PDF nhiều trang. - PDF có ảnh kích
+thước lớn. - PDF đúng thứ tự trang. - Đọc lại bằng PdfRenderer/parser. -
+Page count chính xác. - JPEG hỏng hoặc bị thiếu. - Hết dung lượng/ghi
+file thất bại nếu có thể mô phỏng. - Ngắt quy trình export giữa chừng. -
+Lỗi khi commit file chính thức. - Lỗi khi cập nhật
+RecentPdfRepository. - Bảo đảm không xóa ảnh nguồn nếu bất kỳ bước nào
+thất bại. - Bảo đảm không tự động xóa PDF cũ.
+
+E. KIỂM THỬ HỒI QUY CHỨC NĂNG Kiểm tra các chức năng hiện có: - Camera
+scan. - Nhập ảnh từ thư viện. - Batch Studio. - PDF Reader. - Tìm kiếm
+PDF. - Chỉnh sửa PDF. - Chia sẻ PDF. - CCCD A4. - Cài đặt và tùy chọn.
+Không được coi việc build thành công là bằng chứng mọi chức năng hoạt
+động đúng.
+
+F. BÁO CÁO TEST Với từng lệnh test/build, ghi: - Lệnh đã chạy. - Kết quả
+thực tế. - Số test pass/fail/ignored nếu có. - Test nào chưa chạy và lý
+do. - Log lỗi liên quan. - Thiết bị/emulator và phiên bản Android nếu
+có. Không được dùng các cụm từ “đã kiểm thử thành công”, “đã ổn định”
+nếu chưa có bằng chứng.
+
+======================================================================
+PHẦN 10. THỨ TỰ TRIỂN KHAI THEO GIAI ĐOẠN – CÓ ĐIỂM DỪNG
+======================================================================
+
+TUYỆT ĐỐI KHÔNG triển khai tất cả cùng lúc.
+
+GIAI ĐOẠN 1 – KHẢO SÁT VÀ LẬP BẢN ĐỒ (CHỈ ĐỌC, KHÔNG SỬA CODE) Đây là
+giai đoạn được phép thực hiện ngay sau khi nhận tài liệu này.
+
+Nhiệm vụ: 1. Đọc cấu trúc toàn bộ dự án. 2. Xác định package/path thực
+tế của các file trong Phần 3. 3. Đọc các file được phép sửa và các file
+bảo vệ có liên quan. 4. Truy vết luồng nhập ảnh từ camera và Photo
+Picker. 5. Truy vết luồng tạo, lưu, phục hồi và xóa phiên. 6. Truy vết
+toàn bộ luồng export PDF đến RecentPdfRepository. 7. Xác định vị trí
+cacheDir, filesDir, readBytes(), clearSession(), onDestroy(), MAX_ITEMS
+và mọi cơ chế xóa file. 8. Đánh giá các test hiện có. 9. Lập bảng file:
+giữ nguyên / cần sửa / có thể tạo mới / cần xin phép. 10. Nêu rủi ro,
+phụ thuộc và kế hoạch triển khai theo thứ tự.
+
+ĐẦU RA GIAI ĐOẠN 1: - Sơ đồ luồng hiện tại. - Bảng file được phép sửa và
+file bảo vệ, kèm đường dẫn thực tế. - Danh sách vấn đề được xác minh
+bằng mã nguồn (nêu file và hàm liên quan). - Các vấn đề chưa thể xác
+minh. - Thiết kế đề xuất. - Danh sách test cần chạy/bổ sung. - Ước lượng
+phạm vi thay đổi, không cần ước lượng thời gian thiếu căn cứ.
+
+KẾT THÚC GIAI ĐOẠN 1: DỪNG HOÀN TOÀN. KHÔNG SỬA CODE. KHÔNG TẠO FILE
+CODE MỚI. KHÔNG TỰ ĐỘNG CHUYỂN SANG GIAI ĐOẠN 2. Chỉ gửi báo cáo để
+người dùng xem xét và xin xác nhận.
+
+GIAI ĐOẠN 2 – THIẾT KẾ CHI TIẾT VÀ LƯU TRỮ BỀN VỮNG Chỉ thực hiện sau
+khi người dùng xác nhận báo cáo Giai đoạn 1. Trình bày thiết kế
+metadata, session lifecycle, vị trí lưu trữ, khôi phục và cơ chế dọn dữ
+liệu. Chưa được sửa các file protected.
+
+GIAI ĐOẠN 3 – PIPELINE XỬ LÝ NỀN Chỉ thực hiện sau khi thiết kế Giai
+đoạn 2 được chấp thuận. Triển khai nhập ảnh, trạng thái từng trang,
+concurrency giới hạn, retry, phục hồi và lỗi độc lập.
+
+GIAI ĐOẠN 4 – BATCH STUDIO Nâng cấp UI trên nền hiện có, giữ thiết kế
+tổng thể. Kết nối trạng thái thực tế từ pipeline.
+
+GIAI ĐOẠN 5 – PDF WRITER VÀ EXPORT AN TOÀN Triển khai streaming nếu bảo
+đảm đúng cấu trúc PDF; xác minh file; commit; cập nhật thư viện; chỉ sau
+đó cleanup.
+
+GIAI ĐOẠN 6 – KIỂM THỬ HỒI QUY VÀ BÀN GIAO Chạy đầy đủ test khả thi,
+build, kiểm tra chức năng. Báo cáo các giới hạn chưa kiểm thử.
+
+Mỗi giai đoạn phải có: - Danh sách file dự kiến sửa. - Mục tiêu cụ
+thể. - Thay đổi dự kiến. - Rủi ro. - Test tương ứng. - Điểm dừng để
+người dùng xác nhận trước giai đoạn tiếp theo.
+
+======================================================================
+PHẦN 11. QUY TẮC THỰC HIỆN VÀ BÀN GIAO MÃ NGUỒN
+======================================================================
+
+1.  Trước khi sửa file, liệt kê chính xác file sẽ sửa và lý do.
+2.  Không chỉnh sửa hàng loạt hoặc định dạng lại các file không liên
+    quan.
+3.  Không thay thế toàn bộ MainActivity.kt nếu chỉ cần sửa một số hàm.
+4.  Không đổi tên class/API công khai nếu không cần thiết.
+5.  Không thêm dependency nếu chức năng có thể thực hiện bằng
+    Android/Kotlin API hiện có.
+6.  Nếu thêm dependency, nêu tên, phiên bản, mục đích, ảnh hưởng kích
+    thước và lý do.
+7.  Giữ tương thích với cấu trúc dự án hiện có.
+8.  Sau mỗi giai đoạn, cung cấp:
+    -   Danh sách file đã thay đổi.
+    -   Tóm tắt thay đổi theo từng file.
+    -   Những file không thay đổi.
+    -   Lệnh build/test đã chạy và kết quả.
+    -   Những việc chưa làm.
+    -   Rủi ro còn lại.
+9.  Nếu môi trường AI Studio không thể chạy Android build hoặc test,
+    phải nói rõ; không giả lập kết quả.
+10. Không tuyên bố đã tạo APK cài đặt nếu chưa thực sự build ra APK.
+11. Không tự ý xóa file, ảnh, PDF hoặc dữ liệu người dùng trong quá
+    trình phát triển.
+12. Trước thay đổi lớn, yêu cầu người dùng tạo bản sao lưu/commit Git
+    nếu phù hợp.
+
+======================================================================
+PHẦN 12. LỆNH THỰC THI NGAY BÂY GIỜ
+======================================================================
+
+Hãy bắt đầu bằng GIAI ĐOẠN 1 – KHẢO SÁT VÀ LẬP BẢN ĐỒ.
+
+Chỉ đọc và phân tích source code được cung cấp. Không sửa bất kỳ file
+nào. Không tạo, xóa, di chuyển hoặc đổi tên file. Không chạy thao tác có
+thể làm thay đổi dữ liệu dự án.
+
+Hãy đặc biệt kiểm tra và báo cáo các điểm: - BatchSessionRepository đang
+lưu ở cacheDir hay filesDir? - MainActivity có xóa session trong
+onDestroy() hay không? - Có clearSession() nào được gọi trước khi PDF
+chính thức được xác minh hay không? - RecentPdfRepository có tự động xóa
+PDF cũ khi vượt MAX_ITEMS hay không? - FastPdfWriter có dùng readBytes()
+hay cách đọc toàn bộ JPEG vào RAM hay không? - Nhập ảnh đang tuần tự hay
+song song? Có giới hạn concurrency không? - Có phục hồi phiên sau
+process death không? - Có xử lý EXIF orientation và quyền URI không? -
+Có cô lập lỗi từng ảnh và retry không? - PDF có được xác minh bằng
+PdfRenderer/parser và kiểm tra đúng số trang không? - Các test hiện tại
+bảo vệ engine nhận diện và PDF ra sao?
+
+Định dạng báo cáo: A. Tóm tắt hiện trạng. B. Sơ đồ luồng nhập ảnh – xử
+lý – lưu phiên – Batch Studio – export PDF – cleanup. C. Bảng file:
+đường dẫn thực tế / vai trò / trạng thái bảo vệ / đề xuất. D. Các phát
+hiện có dẫn chứng: tên file, class, function và mô tả logic. E. Rủi ro
+ưu tiên cao, trung bình, thấp. F. Thiết kế đề xuất theo từng giai đoạn.
+G. Danh sách test cần chạy hoặc bổ sung. H. Các câu hỏi cần người dùng
+quyết định (nếu thực sự cần).
+
+KẾT THÚC BÁO CÁO, HÃY DỪNG VÀ CHỜ NGƯỜI DÙNG XÁC NHẬN. NHẮC LẠI: GIAI
+ĐOẠN 1 CHỈ KHẢO SÁT. TUYỆT ĐỐI CHƯA ĐƯỢC SỬA CODE.

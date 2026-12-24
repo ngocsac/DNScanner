@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="recent_pdfs" path="recent_pdfs/" />
+    <files-path name="scan_sessions" path="scan_sessions/" />
+    <cache-path name="shared_pdfs" path="shared_pdfs/" />
+</paths>

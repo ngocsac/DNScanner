@@ -1,0 +1,6 @@
+{
+  "name": "DocScan",
+  "description": "Máy quét tài liệu PDF thông minh với xử lý nền bền vững, Batch Studio, tự động nhận diện mép giấy, xuất PDF streaming an toàn và ghép CCCD A4.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

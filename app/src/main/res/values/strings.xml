@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">DocScan</string>
+    <string name="cd_back">Quay lại</string>
+    <string name="cd_capture">Chụp tài liệu</string>
+    <string name="cd_gallery">Chọn ảnh từ thư viện</string>
+    <string name="cd_flash_toggle">Bật/tắt đèn flash</string>
+    <string name="cd_rotate_left">Xoay trái 90 độ</string>
+    <string name="cd_rotate_right">Xoay phải 90 độ</string>
+    <string name="cd_delete_page">Xóa trang</string>
+    <string name="cd_retry_page">Thử lại xử lý trang</string>
+    <string name="cd_share_pdf">Chia sẻ PDF</string>
+    <string name="cd_open_pdf">Mở PDF</string>
+    <string name="cd_settings">Cài đặt</string>
+    <string name="cd_close">Đóng</string>
+    <string name="cd_search">Tìm kiếm</string>
+    <string name="cd_page_preview">Xem trước trang</string>
+</resources>
