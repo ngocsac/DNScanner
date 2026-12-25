@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -10,15 +11,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.docscan.ui.BatchStudioScreen
 import com.example.docscan.ui.CameraScanScreen
 import com.example.docscan.ui.CropAdjustScreen
 import com.example.docscan.ui.HomeDashboardScreen
 import com.example.docscan.ui.IdCardA4Screen
+import com.example.docscan.ui.PdfPageManagerScreen
 import com.example.docscan.ui.PdfReaderScreen
 import com.example.docscan.ui.SettingsSheet
 import com.example.docscan.ui.theme.DocScanTheme
@@ -27,11 +30,13 @@ import com.example.docscan.viewmodel.DocScanViewModel
 
 class MainActivity : ComponentActivity() {
 
+    private val vm: DocScanViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleIncomingPdfIntent(intent)
         setContent {
-            val vm: DocScanViewModel = viewModel()
             val state by vm.uiState.collectAsStateWithLifecycle()
 
             // Zero-permission Android Photo Picker for multi-image batch intake
@@ -40,6 +45,24 @@ class MainActivity : ComponentActivity() {
             ) { uris ->
                 if (uris.isNotEmpty()) {
                     vm.importBatchPhotos(uris, openBatchStudio = true)
+                }
+            }
+
+            // Zero-permission SAF PDF picker for opening external PDF files from phone
+            val openExternalPdf = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    vm.importExternalPdf(uri)
+                }
+            }
+
+            // Zero-permission SAF multi-PDF picker for merging external PDFs inside Page Manager
+            val pickMergePdfs = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris ->
+                if (uris.isNotEmpty()) {
+                    vm.appendExternalPdfsToManager(uris)
                 }
             }
 
@@ -78,11 +101,14 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             onOpenIdCard = { vm.navigateTo(DocScanScreen.IdCardA4) },
+                            onOpenExternalPdf = {
+                                openExternalPdf.launch(arrayOf("application/pdf"))
+                            },
                             onOpenSettings = { vm.toggleSettings(true) },
                             onResumeRecoverable = vm::resumeRecoverableSession,
                             onDiscardRecoverable = vm::discardRecoverableSession,
                             onOpenActiveSession = { vm.navigateTo(DocScanScreen.BatchStudio) },
-                            onOpenPdf = { item -> vm.navigateTo(DocScanScreen.PdfReader(item)) },
+                            onOpenPdf = { item -> vm.openPdfReader(item) },
                             onSharePdf = { item ->
                                 val intent = vm.createShareIntent(item)
                                 if (intent != null) {
@@ -178,9 +204,20 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is DocScanScreen.PdfReader -> {
+                        val strokes = state.pdfHighlights[current.item.id].orEmpty()
                         PdfReaderScreen(
                             item = current.item,
+                            highlights = strokes,
+                            isBusy = state.isPdfBusy,
+                            busyMessage = state.pdfBusyMessage,
                             onBack = { vm.navigateBack() },
+                            onAddHighlight = { stroke -> vm.addPdfHighlight(current.item, stroke) },
+                            onUndoHighlight = { vm.undoPdfHighlight(current.item) },
+                            onClearHighlights = { vm.clearPdfHighlights(current.item) },
+                            onBurnHighlightsToPdf = { vm.burnHighlightsToPdf(current.item) },
+                            onOpenPageManager = { vm.openPdfPageManager(current.item) },
+                            onQuickRotateCurrentPage = { pageIdx -> vm.quickRotatePdfPage(current.item, pageIdx) },
+                            onQuickCropCurrentPage = { pageIdx -> vm.quickCropPdfPage(current.item, pageIdx) },
                             onShare = {
                                 val intent = vm.createShareIntent(current.item)
                                 if (intent != null) {
@@ -190,6 +227,67 @@ class MainActivity : ComponentActivity() {
                             onRename = { newTitle -> vm.renamePdf(current.item.id, newTitle) },
                             onDelete = { vm.deletePdfExplicitly(current.item.id) }
                         )
+                    }
+
+                    is DocScanScreen.PdfPageManager -> {
+                        PdfPageManagerScreen(
+                            sourceItem = current.item,
+                            pages = state.pdfEditPages,
+                            libraryPdfs = state.recentPdfs,
+                            isBusy = state.isPdfBusy,
+                            busyMessage = state.pdfBusyMessage,
+                            busyProgress = state.pdfBusyProgress,
+                            hasUnsavedChanges = state.pdfEditDirty,
+                            onBack = { vm.navigateBack() },
+                            onMovePage = vm::movePdfEditPage,
+                            onRotatePage = vm::rotatePdfEditPage,
+                            onCropPage = { pageEdit -> vm.openPdfPageCrop(current.item, pageEdit) },
+                            onDeletePage = vm::deletePdfEditPage,
+                            onSaveChanges = { title, overwrite -> vm.savePdfPageEdits(current.item, title, overwrite) },
+                            onSplitSelected = { ids, title -> vm.splitPdfSelectedPages(current.item, ids, title) },
+                            onSplitByRange = { expr, title -> vm.splitPdfByRange(current.item, expr, title) },
+                            onSplitEveryPage = { vm.splitPdfEveryPage(current.item) },
+                            onMergeWithLibrary = { ids, title -> vm.mergePdfWithLibrary(current.item, ids, title) },
+                            onPickExternalPdfsToMerge = {
+                                pickMergePdfs.launch(arrayOf("application/pdf"))
+                            }
+                        )
+                    }
+
+                    is DocScanScreen.PdfPageCrop -> {
+                        val targetEdit = state.pdfEditPages.firstOrNull { it.id == current.pageEditId }
+                        if (targetEdit != null) {
+                            val pageIdxLabel = state.pdfEditPages.indexOfFirst { it.id == current.pageEditId } + 1
+                            val adapterPage = com.example.docscan.model.BatchPage(
+                                id = targetEdit.id,
+                                orderIndex = 0,
+                                rawPath = current.tempImagePath,
+                                rotationDegrees = targetEdit.rotationDegrees,
+                                filterMode = com.example.docscan.model.ScanFilterMode.ORIGINAL,
+                                quad = targetEdit.cropQuad,
+                                quadAutoDetected = false,
+                                autoFlatten = false,
+                                forceA4 = false
+                            )
+                            CropAdjustScreen(
+                                page = adapterPage,
+                                titleOverride = "Cắt trang PDF • Trang $pageIdxLabel",
+                                showA4Toggle = false,
+                                showFilterStrip = false,
+                                onBack = { vm.navigateBack() },
+                                onApply = { quad, _, rot, _, _ ->
+                                    vm.applyPdfPageCrop(
+                                        item = current.item,
+                                        pageEditId = current.pageEditId,
+                                        tempImagePath = current.tempImagePath,
+                                        quad = quad,
+                                        rotationDegrees = rot
+                                    )
+                                }
+                            )
+                        } else {
+                            LaunchedEffect(Unit) { vm.navigateBack() }
+                        }
                     }
 
                     DocScanScreen.IdCardA4 -> {
@@ -265,6 +363,29 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingPdfIntent(intent)
+    }
+
+    private fun handleIncomingPdfIntent(incoming: Intent?) {
+        if (incoming == null) return
+        val pdfUri: Uri? = when (incoming.action) {
+            Intent.ACTION_VIEW -> incoming.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(incoming, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        }
+        val mime = incoming.type ?: pdfUri?.let { contentResolver.getType(it) }
+        val looksLikePdf = mime.equals("application/pdf", ignoreCase = true) ||
+            pdfUri?.toString()?.endsWith(".pdf", ignoreCase = true) == true
+        if (pdfUri != null && looksLikePdf) {
+            // Clear action so configuration changes don't re-import the same external PDF
+            incoming.action = null
+            vm.importExternalPdf(pdfUri)
         }
     }
 

@@ -13,6 +13,7 @@ import com.example.docscan.engine.FastPdfWriter
 import com.example.docscan.engine.IdCardComposer
 import com.example.docscan.engine.IdCardFilterMode
 import com.example.docscan.engine.IdCardLayoutConfig
+import com.example.docscan.engine.PdfEditManager
 import com.example.docscan.engine.PdfExportCoordinator
 import com.example.docscan.engine.PdfExportOutcome
 import com.example.docscan.engine.PdfNameFormatter
@@ -29,6 +30,9 @@ import com.example.docscan.model.BatchSessionPhase
 import com.example.docscan.model.CoordinateMapper
 import com.example.docscan.model.DocumentQuad
 import com.example.docscan.model.PdfExportStep
+import com.example.docscan.model.PdfHighlightStroke
+import com.example.docscan.model.PdfPageEdit
+import com.example.docscan.model.PdfPageRangeParser
 import com.example.docscan.model.RecentPdfItem
 import com.example.docscan.model.ScanFilterMode
 import com.example.docscan.model.ScanPreferences
@@ -48,6 +52,8 @@ sealed class DocScanScreen {
     data object BatchStudio : DocScanScreen()
     data class CropAdjust(val pageId: String) : DocScanScreen()
     data class PdfReader(val item: RecentPdfItem) : DocScanScreen()
+    data class PdfPageManager(val item: RecentPdfItem) : DocScanScreen()
+    data class PdfPageCrop(val item: RecentPdfItem, val pageEditId: String, val tempImagePath: String) : DocScanScreen()
     data object IdCardA4 : DocScanScreen()
     data class IdCardCrop(val front: Boolean) : DocScanScreen()
 }
@@ -92,13 +98,20 @@ data class DocScanUiState(
     val idCardFront: IdCardSlotState = IdCardSlotState(),
     val idCardBack: IdCardSlotState = IdCardSlotState(),
     val idCardLayout: IdCardLayoutConfig = IdCardLayoutConfig(),
-    val isComposingIdCard: Boolean = false
+    val isComposingIdCard: Boolean = false,
+    val pdfHighlights: Map<String, List<PdfHighlightStroke>> = emptyMap(),
+    val pdfEditPages: List<PdfPageEdit> = emptyList(),
+    val pdfEditDirty: Boolean = false,
+    val isPdfBusy: Boolean = false,
+    val pdfBusyMessage: String? = null,
+    val pdfBusyProgress: Float = 0f
 )
 
 class DocScanViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sessionRepo = BatchSessionRepository(application)
     private val recentPdfRepo = RecentPdfRepository(application)
+    private val pdfEditManager = PdfEditManager(application)
     private val prefsRepo = ScanPreferencesRepository(File(application.filesDir, "scan_prefs.json"))
     private val exportCoordinator = PdfExportCoordinator(sessionRepo, recentPdfRepo, usePdfRendererCheck = true)
 
@@ -1120,16 +1133,604 @@ class DocScanViewModel(application: Application) : AndroidViewModel(application)
     fun deletePdfExplicitly(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             recentPdfRepo.deletePdf(id)
+            pdfEditManager.deleteHighlights(id)
             val pdfs = recentPdfRepo.listPdfs()
             _uiState.update { state ->
-                val nextScreen = if (state.screen is DocScanScreen.PdfReader && state.screen.item.id == id) {
-                    DocScanScreen.Home
-                } else state.screen
+                val activePdfId = when (val s = state.screen) {
+                    is DocScanScreen.PdfReader -> s.item.id
+                    is DocScanScreen.PdfPageManager -> s.item.id
+                    is DocScanScreen.PdfPageCrop -> s.item.id
+                    else -> null
+                }
+                val nextScreen = if (activePdfId == id) DocScanScreen.Home else state.screen
                 state.copy(
                     recentPdfs = pdfs,
+                    pdfHighlights = state.pdfHighlights - id,
                     screen = nextScreen,
                     backStack = if (nextScreen == DocScanScreen.Home) emptyList() else state.backStack,
                     toastMessage = "Đã xóa tài liệu PDF."
+                )
+            }
+        }
+    }
+
+    // ==================== PDF READER & EDITOR (AD-FREE) ====================
+
+    fun openPdfReader(item: RecentPdfItem) {
+        navigateTo(DocScanScreen.PdfReader(item))
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = pdfEditManager.loadHighlights(item.id)
+            _uiState.update { state ->
+                state.copy(pdfHighlights = state.pdfHighlights + (item.id to loaded))
+            }
+        }
+    }
+
+    fun importExternalPdf(uri: Uri) {
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang mở tệp PDF…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = pdfEditManager.importExternalPdf(uri, recentPdfRepo)
+            result.onSuccess { imported ->
+                val pdfs = recentPdfRepo.listPdfs()
+                val hl = pdfEditManager.loadHighlights(imported.id)
+                _uiState.update { state ->
+                    state.copy(
+                        recentPdfs = pdfs,
+                        pdfHighlights = state.pdfHighlights + (imported.id to hl),
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        screen = DocScanScreen.PdfReader(imported),
+                        backStack = listOf(DocScanScreen.Home),
+                        toastMessage = "Đã mở \"${imported.title}\" (${imported.pageCount} trang)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        toastMessage = "Không mở được PDF: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun addPdfHighlight(item: RecentPdfItem, stroke: PdfHighlightStroke) {
+        val nextList = _uiState.value.pdfHighlights[item.id].orEmpty() + stroke
+        _uiState.update { it.copy(pdfHighlights = it.pdfHighlights + (item.id to nextList)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            pdfEditManager.saveHighlights(item.id, nextList)
+        }
+    }
+
+    fun undoPdfHighlight(item: RecentPdfItem) {
+        val cur = _uiState.value.pdfHighlights[item.id].orEmpty()
+        if (cur.isEmpty()) return
+        val nextList = cur.dropLast(1)
+        _uiState.update { it.copy(pdfHighlights = it.pdfHighlights + (item.id to nextList)) }
+        viewModelScope.launch(Dispatchers.IO) {
+            pdfEditManager.saveHighlights(item.id, nextList)
+        }
+    }
+
+    fun clearPdfHighlights(item: RecentPdfItem) {
+        _uiState.update { it.copy(pdfHighlights = it.pdfHighlights - item.id) }
+        viewModelScope.launch(Dispatchers.IO) {
+            pdfEditManager.saveHighlights(item.id, emptyList())
+        }
+    }
+
+    fun burnHighlightsToPdf(item: RecentPdfItem) {
+        val strokes = _uiState.value.pdfHighlights[item.id].orEmpty()
+        if (strokes.isEmpty()) return
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang lưu nét tô sáng vào PDF…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = pdfEditManager.readPageCount(item.filePath)
+            val edits = (0 until count).map { idx ->
+                PdfPageEdit(sourcePdfPath = item.filePath, sourcePageIndex = idx, sourceLabel = item.title)
+            }
+            val res = pdfEditManager.buildEditedPdf(
+                pages = edits,
+                highlightsBySourcePath = mapOf(item.filePath to strokes),
+                outputTitle = item.title,
+                recentPdfRepo = recentPdfRepo,
+                overwriteItem = item,
+                onProgress = { cur, total ->
+                    _uiState.update {
+                        it.copy(
+                            pdfBusyMessage = "Đang lưu trang $cur/$total…",
+                            pdfBusyProgress = cur.toFloat() / total.coerceAtLeast(1)
+                        )
+                    }
+                }
+            )
+            res.onSuccess { updated ->
+                pdfEditManager.saveHighlights(updated.id, emptyList())
+                val pdfs = recentPdfRepo.listPdfs()
+                _uiState.update {
+                    it.copy(
+                        recentPdfs = pdfs,
+                        pdfHighlights = it.pdfHighlights - updated.id,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        screen = DocScanScreen.PdfReader(updated),
+                        toastMessage = "Đã lưu nét tô sáng vào PDF."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        toastMessage = "Lỗi lưu PDF: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun openPdfPageManager(item: RecentPdfItem) {
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang tải danh sách trang…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = pdfEditManager.readPageCount(item.filePath)
+            val strokes = _uiState.value.pdfHighlights[item.id] ?: pdfEditManager.loadHighlights(item.id)
+            val highlightedPages = strokes.map { it.pageIndex }.toSet()
+            val edits = (0 until count).map { idx ->
+                PdfPageEdit(
+                    sourcePdfPath = item.filePath,
+                    sourcePageIndex = idx,
+                    sourceLabel = item.title,
+                    hasHighlights = idx in highlightedPages
+                )
+            }
+            _uiState.update { state ->
+                state.copy(
+                    pdfHighlights = state.pdfHighlights + (item.id to strokes),
+                    pdfEditPages = edits,
+                    pdfEditDirty = false,
+                    isPdfBusy = false,
+                    pdfBusyMessage = null,
+                    screen = DocScanScreen.PdfPageManager(item),
+                    backStack = if (state.screen != DocScanScreen.PdfPageManager(item)) {
+                        state.backStack + state.screen
+                    } else state.backStack
+                )
+            }
+        }
+    }
+
+    fun movePdfEditPage(fromIndex: Int, toIndex: Int) {
+        _uiState.update { state ->
+            val moved = PdfPageRangeParser.movePage(state.pdfEditPages, fromIndex, toIndex)
+            state.copy(pdfEditPages = moved, pdfEditDirty = moved != state.pdfEditPages || state.pdfEditDirty)
+        }
+    }
+
+    fun rotatePdfEditPage(pageId: String) {
+        _uiState.update { state ->
+            state.copy(
+                pdfEditPages = PdfPageRangeParser.rotatePage(state.pdfEditPages, pageId, 90),
+                pdfEditDirty = true
+            )
+        }
+    }
+
+    fun deletePdfEditPage(pageId: String) {
+        _uiState.update { state ->
+            if (state.pdfEditPages.size <= 1) return@update state
+            state.copy(
+                pdfEditPages = state.pdfEditPages.filterNot { it.id == pageId },
+                pdfEditDirty = true
+            )
+        }
+    }
+
+    fun openPdfPageCrop(item: RecentPdfItem, pageEdit: PdfPageEdit) {
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang chuẩn bị trang để cắt…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val tempImg = pdfEditManager.createWorkTempFile("pdf_crop", "jpg")
+                pdfEditManager.renderSinglePageToFile(
+                    pdfPath = pageEdit.sourcePdfPath,
+                    pageIndex = pageEdit.sourcePageIndex,
+                    outputFile = tempImg,
+                    maxLongEdge = 1600,
+                    quality = 92
+                )
+                tempImg
+            }.onSuccess { tempImg ->
+                _uiState.update {
+                    it.copy(
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        screen = DocScanScreen.PdfPageCrop(item, pageEdit.id, tempImg.absolutePath),
+                        backStack = it.backStack + it.screen
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        toastMessage = "Không mở được công cụ cắt: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyPdfPageCrop(
+        item: RecentPdfItem,
+        pageEditId: String,
+        tempImagePath: String,
+        quad: DocumentQuad,
+        rotationDegrees: Int
+    ) {
+        runCatching { File(tempImagePath).delete() }
+        val cleanQuad = quad.orderedAndClamped()
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        _uiState.update { state ->
+            val updated = state.pdfEditPages.map { p ->
+                if (p.id == pageEditId) p.copy(cropQuad = cleanQuad, rotationDegrees = normRot) else p
+            }
+            state.copy(
+                pdfEditPages = updated,
+                pdfEditDirty = true,
+                screen = DocScanScreen.PdfPageManager(item),
+                backStack = state.backStack.dropLastWhile { it is DocScanScreen.PdfPageCrop }
+            )
+        }
+    }
+
+    fun quickRotatePdfPage(item: RecentPdfItem, pageIndex: Int) {
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang xoay trang ${pageIndex + 1}…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = pdfEditManager.readPageCount(item.filePath)
+            val hl = _uiState.value.pdfHighlights[item.id] ?: pdfEditManager.loadHighlights(item.id)
+            val edits = (0 until count).map { idx ->
+                PdfPageEdit(
+                    sourcePdfPath = item.filePath,
+                    sourcePageIndex = idx,
+                    sourceLabel = item.title,
+                    rotationDegrees = if (idx == pageIndex) 90 else 0
+                )
+            }
+            val res = pdfEditManager.buildEditedPdf(
+                pages = edits,
+                highlightsBySourcePath = if (hl.isNotEmpty()) mapOf(item.filePath to hl) else emptyMap(),
+                outputTitle = item.title,
+                recentPdfRepo = recentPdfRepo,
+                overwriteItem = item
+            )
+            res.onSuccess { updated ->
+                pdfEditManager.saveHighlights(updated.id, emptyList())
+                val pdfs = recentPdfRepo.listPdfs()
+                _uiState.update {
+                    it.copy(
+                        recentPdfs = pdfs,
+                        pdfHighlights = it.pdfHighlights - updated.id,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        screen = DocScanScreen.PdfReader(updated),
+                        toastMessage = "Đã xoay trang ${pageIndex + 1} sang phải 90°."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        toastMessage = "Lỗi xoay trang: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun quickCropPdfPage(item: RecentPdfItem, pageIndex: Int) {
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang tải trang ${pageIndex + 1}…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = pdfEditManager.readPageCount(item.filePath)
+            val strokes = _uiState.value.pdfHighlights[item.id] ?: pdfEditManager.loadHighlights(item.id)
+            val edits = (0 until count).map { idx ->
+                PdfPageEdit(
+                    sourcePdfPath = item.filePath,
+                    sourcePageIndex = idx,
+                    sourceLabel = item.title,
+                    hasHighlights = strokes.any { it.pageIndex == idx }
+                )
+            }
+            val target = edits.getOrNull(pageIndex) ?: edits.firstOrNull()
+            if (target == null) {
+                _uiState.update { it.copy(isPdfBusy = false, pdfBusyMessage = null, toastMessage = "Không có trang để cắt.") }
+                return@launch
+            }
+            runCatching {
+                val tempImg = pdfEditManager.createWorkTempFile("pdf_crop", "jpg")
+                pdfEditManager.renderSinglePageToFile(target.sourcePdfPath, target.sourcePageIndex, tempImg, maxLongEdge = 1600, quality = 92)
+                tempImg
+            }.onSuccess { tempImg ->
+                _uiState.update { state ->
+                    state.copy(
+                        pdfEditPages = edits,
+                        pdfEditDirty = false,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        screen = DocScanScreen.PdfPageCrop(item, target.id, tempImg.absolutePath),
+                        backStack = state.backStack + listOf(state.screen, DocScanScreen.PdfPageManager(item))
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        toastMessage = "Lỗi mở cắt trang: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun savePdfPageEdits(item: RecentPdfItem, outputTitle: String, overwriteOriginal: Boolean) {
+        val pages = _uiState.value.pdfEditPages
+        if (pages.isEmpty()) return
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang xuất PDF…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hl = _uiState.value.pdfHighlights[item.id] ?: pdfEditManager.loadHighlights(item.id)
+            val hlMap = if (hl.isNotEmpty()) mapOf(item.filePath to hl) else emptyMap()
+            val res = pdfEditManager.buildEditedPdf(
+                pages = pages,
+                highlightsBySourcePath = hlMap,
+                outputTitle = outputTitle,
+                recentPdfRepo = recentPdfRepo,
+                overwriteItem = if (overwriteOriginal) item else null,
+                onProgress = { cur, total ->
+                    _uiState.update {
+                        it.copy(
+                            pdfBusyMessage = "Đang xuất trang $cur/$total…",
+                            pdfBusyProgress = cur.toFloat() / total.coerceAtLeast(1)
+                        )
+                    }
+                }
+            )
+            res.onSuccess { saved ->
+                if (overwriteOriginal) {
+                    pdfEditManager.saveHighlights(saved.id, emptyList())
+                }
+                val pdfs = recentPdfRepo.listPdfs()
+                _uiState.update {
+                    it.copy(
+                        recentPdfs = pdfs,
+                        pdfHighlights = if (overwriteOriginal) it.pdfHighlights - saved.id else it.pdfHighlights,
+                        pdfEditDirty = false,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        screen = DocScanScreen.PdfReader(saved),
+                        backStack = listOf(DocScanScreen.Home),
+                        toastMessage = "Đã lưu \"${saved.title}\" (${saved.pageCount} trang)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        toastMessage = "Lỗi lưu PDF: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun splitPdfSelectedPages(item: RecentPdfItem, pageIds: List<String>, outputTitle: String) {
+        val selected = _uiState.value.pdfEditPages.filter { it.id in pageIds }
+        if (selected.isEmpty()) {
+            _uiState.update { it.copy(toastMessage = "Chưa chọn trang nào để tách.") }
+            return
+        }
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang tách ${selected.size} trang…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hl = _uiState.value.pdfHighlights[item.id] ?: pdfEditManager.loadHighlights(item.id)
+            val res = pdfEditManager.buildEditedPdf(
+                pages = selected,
+                highlightsBySourcePath = if (hl.isNotEmpty()) mapOf(item.filePath to hl) else emptyMap(),
+                outputTitle = outputTitle,
+                recentPdfRepo = recentPdfRepo,
+                overwriteItem = null,
+                onProgress = { cur, total ->
+                    _uiState.update {
+                        it.copy(
+                            pdfBusyMessage = "Đang tách trang $cur/$total…",
+                            pdfBusyProgress = cur.toFloat() / total.coerceAtLeast(1)
+                        )
+                    }
+                }
+            )
+            res.onSuccess { splitItem ->
+                val pdfs = recentPdfRepo.listPdfs()
+                _uiState.update {
+                    it.copy(
+                        recentPdfs = pdfs,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        screen = DocScanScreen.PdfReader(splitItem),
+                        backStack = listOf(DocScanScreen.Home),
+                        toastMessage = "Đã tách thành \"${splitItem.title}\" (${splitItem.pageCount} trang)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isPdfBusy = false, pdfBusyMessage = null, pdfBusyProgress = 0f, toastMessage = "Lỗi tách PDF: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun splitPdfByRange(item: RecentPdfItem, expression: String, outputTitle: String) {
+        val currentPages = _uiState.value.pdfEditPages
+        val parsed = PdfPageRangeParser.parse(expression, currentPages.size)
+        val indices = parsed.getOrElse { err ->
+            _uiState.update { it.copy(toastMessage = err.message) }
+            return
+        }
+        val chosenIds = indices.map { currentPages[it].id }
+        val ordered = indices.map { currentPages[it] }
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang tách ${chosenIds.size} trang…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hl = _uiState.value.pdfHighlights[item.id] ?: pdfEditManager.loadHighlights(item.id)
+            val res = pdfEditManager.buildEditedPdf(
+                pages = ordered,
+                highlightsBySourcePath = if (hl.isNotEmpty()) mapOf(item.filePath to hl) else emptyMap(),
+                outputTitle = outputTitle,
+                recentPdfRepo = recentPdfRepo,
+                overwriteItem = null,
+                onProgress = { cur, total ->
+                    _uiState.update {
+                        it.copy(
+                            pdfBusyMessage = "Đang tách trang $cur/$total…",
+                            pdfBusyProgress = cur.toFloat() / total.coerceAtLeast(1)
+                        )
+                    }
+                }
+            )
+            res.onSuccess { splitItem ->
+                val pdfs = recentPdfRepo.listPdfs()
+                _uiState.update {
+                    it.copy(
+                        recentPdfs = pdfs,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        screen = DocScanScreen.PdfReader(splitItem),
+                        backStack = listOf(DocScanScreen.Home),
+                        toastMessage = "Đã tách \"${splitItem.title}\" (${splitItem.pageCount} trang)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isPdfBusy = false, pdfBusyMessage = null, pdfBusyProgress = 0f, toastMessage = "Lỗi tách PDF: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun splitPdfEveryPage(item: RecentPdfItem) {
+        val total = _uiState.value.pdfEditPages.size
+        if (total <= 0) return
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang tách từng trang…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hl = _uiState.value.pdfHighlights[item.id] ?: pdfEditManager.loadHighlights(item.id)
+            val res = pdfEditManager.splitEveryPage(
+                sourceItem = item,
+                totalPages = total,
+                highlights = hl,
+                recentPdfRepo = recentPdfRepo,
+                onProgress = { cur, count ->
+                    _uiState.update {
+                        it.copy(
+                            pdfBusyMessage = "Đang tách trang $cur/$count…",
+                            pdfBusyProgress = cur.toFloat() / count.coerceAtLeast(1)
+                        )
+                    }
+                }
+            )
+            res.onSuccess { created ->
+                val pdfs = recentPdfRepo.listPdfs()
+                _uiState.update {
+                    it.copy(
+                        recentPdfs = pdfs,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        screen = DocScanScreen.Home,
+                        backStack = emptyList(),
+                        toastMessage = "Đã tách thành ${created.size} tệp PDF trong thư viện."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isPdfBusy = false, pdfBusyMessage = null, pdfBusyProgress = 0f, toastMessage = "Lỗi tách từng trang: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun mergePdfWithLibrary(item: RecentPdfItem, selectedPdfIds: List<String>, outputTitle: String) {
+        val targets = listOf(item) + _uiState.value.recentPdfs.filter { it.id in selectedPdfIds }
+        if (targets.size < 2) return
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang ghép ${targets.size} tệp PDF…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = pdfEditManager.mergePdfs(
+                sources = targets,
+                outputTitle = outputTitle,
+                recentPdfRepo = recentPdfRepo,
+                onProgress = { cur, total ->
+                    _uiState.update {
+                        it.copy(
+                            pdfBusyMessage = "Đang ghép trang $cur/$total…",
+                            pdfBusyProgress = cur.toFloat() / total.coerceAtLeast(1)
+                        )
+                    }
+                }
+            )
+            res.onSuccess { merged ->
+                val pdfs = recentPdfRepo.listPdfs()
+                _uiState.update {
+                    it.copy(
+                        recentPdfs = pdfs,
+                        isPdfBusy = false,
+                        pdfBusyMessage = null,
+                        pdfBusyProgress = 0f,
+                        screen = DocScanScreen.PdfReader(merged),
+                        backStack = listOf(DocScanScreen.Home),
+                        toastMessage = "Đã ghép thành \"${merged.title}\" (${merged.pageCount} trang)."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(isPdfBusy = false, pdfBusyMessage = null, pdfBusyProgress = 0f, toastMessage = "Lỗi ghép PDF: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun appendExternalPdfsToManager(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _uiState.update { it.copy(isPdfBusy = true, pdfBusyMessage = "Đang nhập PDF để ghép…", pdfBusyProgress = 0f) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val appendedPages = mutableListOf<PdfPageEdit>()
+            var importedCount = 0
+            for (uri in uris) {
+                val imported = pdfEditManager.importExternalPdf(uri, recentPdfRepo).getOrNull() ?: continue
+                importedCount++
+                for (i in 0 until imported.pageCount) {
+                    appendedPages += PdfPageEdit(
+                        sourcePdfPath = imported.filePath,
+                        sourcePageIndex = i,
+                        sourceLabel = imported.title
+                    )
+                }
+            }
+            val pdfs = recentPdfRepo.listPdfs()
+            _uiState.update { state ->
+                state.copy(
+                    recentPdfs = pdfs,
+                    pdfEditPages = state.pdfEditPages + appendedPages,
+                    pdfEditDirty = state.pdfEditDirty || appendedPages.isNotEmpty(),
+                    isPdfBusy = false,
+                    pdfBusyMessage = null,
+                    toastMessage = if (appendedPages.isNotEmpty()) {
+                        "Đã nối thêm ${appendedPages.size} trang từ $importedCount tệp PDF. Nhấn \"Lưu PDF\" để hoàn tất."
+                    } else {
+                        "Không nhập được tệp PDF nào hợp lệ."
+                    }
                 )
             }
         }

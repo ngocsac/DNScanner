@@ -1,6 +1,7 @@
 package com.example.docscan.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
@@ -67,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +100,7 @@ fun HomeDashboardScreen(
     onOpenCamera: () -> Unit,
     onPickPhotos: () -> Unit,
     onOpenIdCard: () -> Unit,
+    onOpenExternalPdf: () -> Unit,
     onOpenSettings: () -> Unit,
     onResumeRecoverable: () -> Unit,
     onDiscardRecoverable: () -> Unit,
@@ -135,31 +139,23 @@ fun HomeDashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+                        Image(
+                            painter = painterResource(id = R.drawable.dnscanner_logo),
+                            contentDescription = "DNSCanner logo",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    Brush.linearGradient(listOf(CobaltPrimary, CobaltPrimaryLight))
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DocumentScanner,
-                                contentDescription = "DocScan",
-                                tint = CyanGlow,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "DocScan",
+                                text = stringResource(R.string.app_name),
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "Quét tài liệu & PDF an toàn",
+                                text = stringResource(R.string.app_slogan),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -215,13 +211,13 @@ fun HomeDashboardScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Column {
                                 Text(
-                                    text = "Chụp nét, xử lý nền ngay tức thì",
+                                    text = "Quét nét, đọc và sửa PDF không quảng cáo",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = Color.White
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Tự động lưu bền vững từng trang, xác minh PDF trước khi dọn ảnh gốc.",
+                                    text = "Tự động lưu bền vững, hỗ trợ tô sáng, xoay, cắt, tách, ghép và sắp xếp trang PDF.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.85f)
                                 )
@@ -278,38 +274,41 @@ fun HomeDashboardScreen(
 
             // Secondary Tools Row
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    QuickToolCard(
-                        title = "Ghép CCCD A4",
-                        subtitle = "2 mặt chuẩn giấy A4",
-                        icon = Icons.Outlined.Badge,
-                        onClick = onOpenIdCard,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_idcard_card")
-                    )
-                    QuickToolCard(
-                        title = "Batch Studio",
-                        subtitle = if (activeSession != null && activeSession.pages.isNotEmpty()) {
-                            "${activeSession.pages.size} trang đang chờ"
-                        } else {
-                            "Quản lý nhiều trang"
-                        },
-                        icon = Icons.Outlined.PhotoLibrary,
-                        onClick = {
-                            if (activeSession != null && activeSession.pages.isNotEmpty()) {
-                                onOpenActiveSession()
-                            } else {
-                                onPickPhotos()
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_batch_card")
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        QuickToolCard(
+                            title = "Mở đọc PDF",
+                            subtitle = "Từ bộ nhớ điện thoại",
+                            icon = Icons.Outlined.FolderOpen,
+                            onClick = onOpenExternalPdf,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_open_pdf_card")
+                        )
+                        QuickToolCard(
+                            title = "Ghép CCCD A4",
+                            subtitle = "2 mặt chuẩn giấy A4",
+                            icon = Icons.Outlined.Badge,
+                            onClick = onOpenIdCard,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("home_idcard_card")
+                        )
+                    }
+                    if (activeSession != null && activeSession.pages.isNotEmpty()) {
+                        QuickToolCard(
+                            title = "Batch Studio",
+                            subtitle = "${activeSession.pages.size} trang đang chờ xuất PDF",
+                            icon = Icons.Outlined.PhotoLibrary,
+                            onClick = onOpenActiveSession,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_batch_card")
+                        )
+                    }
                 }
             }
 
